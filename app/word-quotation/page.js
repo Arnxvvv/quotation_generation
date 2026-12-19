@@ -1,10 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import Link from "next/link";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import SearchableSelect from "@/components/SearchableSelect";
 import { useInventory } from "@/context/InventoryContext";
 
-export default function WordQuotationPage() {
+function WordQuotationContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const editId = searchParams.get("edit");
   const { categories, products, loading } = useInventory();
   const [categoryId, setCategoryId] = useState("");
   const [productId, setProductId] = useState("");
@@ -14,21 +19,113 @@ export default function WordQuotationPage() {
   const [items, setItems] = useState([]);
   const [companyName, setCompanyName] = useState("");
   const [generating, setGenerating] = useState(false);
+  const [savingHistory, setSavingHistory] = useState(false);
+  const [editingQuotation, setEditingQuotation] = useState(null);
+  const [loadingEdit, setLoadingEdit] = useState(false);
+  const [savedQuotation, setSavedQuotation] = useState(null);
+  const [savedSignature, setSavedSignature] = useState("");
+  const [duplicateModal, setDuplicateModal] = useState(null);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!editId) {
+      setEditingQuotation(null);
+      setLoadingEdit(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingEdit(true);
+    setError("");
+
+    fetch(`/api/quotations/${editId}`)
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Failed to load quotation.");
+        return data;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        if (!data.refNumber || !data.refNumber.startsWith("WQ-")) {
+          router.replace(`/?edit=${data.id}`);
+          return;
+        }
+        const loadedItems = (data.items || []).map((it) => ({
+          productId: it.productId,
+          name: it.productNameSnapshot,
+          brand: it.brandSnapshot || "",
+          categoryName: it.categorySnapshot || "",
+          description: "",
+          qty: Number(it.quantity),
+          priceWithGst: Number(it.unitPrice),
+        }));
+        const loadedCompany = data.customerName || "";
+        const sig = JSON.stringify({
+          companyName: loadedCompany.trim(),
+          items: loadedItems.map((it) => ({
+            productId: it.productId,
+            name: it.name,
+            categoryName: it.categoryName || "",
+            brand: it.brand || "",
+            qty: it.qty,
+            priceWithGst: it.priceWithGst,
+          })),
+        });
+        setEditingQuotation({ id: data.id, refNumber: data.refNumber });
+        setCompanyName(loadedCompany);
+        setItems(loadedItems);
+        setSavedQuotation({ id: data.id, refNumber: data.refNumber });
+        setSavedSignature(sig);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingEdit(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [editId, router]);
+
+  const currentSignature = useMemo(
+    () =>
+      JSON.stringify({
+        companyName: companyName.trim(),
+        items: items.map((it) => ({
+          productId: it.productId,
+          name: it.name,
+          categoryName: it.categoryName || "",
+          brand: it.brand || "",
+          qty: it.qty,
+          priceWithGst: it.priceWithGst,
+        })),
+      }),
+    [companyName, items]
+  );
+  const isAlreadySaved = Boolean(savedQuotation) && savedSignature === currentSignature;
 
   const categoryProducts = useMemo(
     () => products.filter((p) => String(p.categoryId) === String(categoryId)),
     [products, categoryId]
   );
 
-  // GST calculations
+  // GST calculations (matching the 2-decimal unit rates shown in the Word file)
   const subtotal = useMemo(
-    () => items.reduce((sum, it) => sum + (it.priceWithGst / 1.18) * it.qty, 0),
+    () =>
+      items.reduce((sum, it) => {
+        const rateExcl = Number((it.priceWithGst / 1.18).toFixed(2));
+        return sum + rateExcl * it.qty;
+      }, 0),
     [items]
   );
   const cgst = subtotal * 0.09;
   const sgst = subtotal * 0.09;
-  const grandTotal = subtotal * 1.18;
+  const exactTotal = subtotal * 1.18;
+  const grandTotal = Math.round(exactTotal);
+  const rawRoundOff = grandTotal - exactTotal;
+  const roundOff = Math.abs(rawRoundOff) < 0.005 ? 0 : rawRoundOff;
 
   function formatINR(val) {
     return (
@@ -38,6 +135,11 @@ export default function WordQuotationPage() {
         maximumFractionDigits: 2,
       })
     );
+  }
+
+  function formatRoundOffINR(val) {
+    if (Math.abs(val) < 0.005) return formatINR(0);
+    return `${val > 0 ? "+" : "-"}${formatINR(Math.abs(val))}`;
   }
 
   function addItem() {
@@ -59,11 +161,14 @@ export default function WordQuotationPage() {
       updated[existingIndex].qty += qtyVal;
       setItems(updated);
     } else {
+      const category = categories.find((c) => c.id === product.categoryId);
       setItems([
         ...items,
         {
           productId: product.id,
           name: product.name,
+          brand: product.brand || "",
+          categoryName: category ? category.name : "",
           description: description.trim(),
           qty: qtyVal,
           priceWithGst: priceVal,
@@ -81,27 +186,164 @@ export default function WordQuotationPage() {
     setItems(items.filter((_, i) => i !== index));
   }
 
+  function buildHistoryPayload() {
+    return {
+      customer: { name: companyName.trim() },
+      items: items.map((it) => ({
+        productId: it.productId,
+        productName: it.name,
+        categoryName: it.categoryName || "",
+        brand: it.brand || "",
+        unitPrice: it.priceWithGst,
+        quantity: it.qty,
+      })),
+      isWordExport: true,
+    };
+  }
+
+  async function checkDuplicate() {
+    const res = await fetch("/api/quotations/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customerName: companyName.trim(),
+        items,
+        existingId: savedQuotation?.id || null,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Failed to check history.");
+    return data;
+  }
+
+  async function saveNewToHistory() {
+    const res = await fetch("/api/quotations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildHistoryPayload()),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Failed to save to history.");
+    setSavedQuotation({ id: data.id, refNumber: data.refNumber });
+    setSavedSignature(currentSignature);
+    return data;
+  }
+
+  async function replaceInHistory(targetId) {
+    const res = await fetch(`/api/quotations/${targetId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildHistoryPayload()),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Failed to replace quotation.");
+    setSavedQuotation({ id: data.id, refNumber: data.refNumber });
+    setSavedSignature(currentSignature);
+    return data;
+  }
+
+  async function triggerDocxDownload(refNumber) {
+    const res = await fetch("/api/generate-quotation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        items,
+        companyName: companyName.trim(),
+        saveToHistory: false,
+      }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || "Failed to generate.");
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = refNumber
+      ? `Quotation_${refNumber}.docx`
+      : `Quotation_${new Date().toLocaleDateString("en-IN").replace(/\//g, "-")}.docx`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function saveToHistory() {
+    setError("");
+    if (items.length === 0) return setError("Add at least one item.");
+    if (editingQuotation) {
+      setSavingHistory(true);
+      try {
+        const updated = await replaceInHistory(editingQuotation.id);
+        router.push(`/quotations/${updated.id}`);
+      } catch (e) {
+        setError(e.message);
+        setSavingHistory(false);
+      }
+      return;
+    }
+    if (isAlreadySaved) return;
+    setSavingHistory(true);
+    try {
+      const check = await checkDuplicate();
+      if (check.exists) {
+        setDuplicateModal({ mode: "save", quotation: check.quotation });
+        return;
+      }
+      await saveNewToHistory();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSavingHistory(false);
+    }
+  }
+
   async function generateDocx() {
     setError("");
     if (items.length === 0) return setError("Add at least one item.");
     setGenerating(true);
     try {
-      const res = await fetch("/api/generate-quotation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items, companyName: companyName.trim() }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || "Failed to generate.");
+      const check = await checkDuplicate();
+      if (check.exists) {
+        setDuplicateModal({ mode: "download", quotation: check.quotation });
+        return;
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `Quotation_${new Date().toLocaleDateString("en-IN").replace(/\//g, "-")}.docx`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const saved = await saveNewToHistory();
+      await triggerDocxDownload(saved.refNumber);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleModalReplace() {
+    if (!duplicateModal) return;
+    const { mode, quotation } = duplicateModal;
+    setDuplicateModal(null);
+    setError("");
+    if (mode === "download") setGenerating(true);
+    else setSavingHistory(true);
+    try {
+      const updated = await replaceInHistory(quotation.id);
+      if (mode === "download") {
+        await triggerDocxDownload(updated.refNumber);
+      }
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setGenerating(false);
+      setSavingHistory(false);
+    }
+  }
+
+  async function handleModalDownloadOnly() {
+    if (!duplicateModal) return;
+    const { quotation } = duplicateModal;
+    setDuplicateModal(null);
+    setError("");
+    setGenerating(true);
+    try {
+      await triggerDocxDownload(quotation.refNumber);
     } catch (e) {
       setError(e.message);
     } finally {
@@ -111,13 +353,34 @@ export default function WordQuotationPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-lg font-semibold text-gray-900 dark:text-slate-100">Generate Word Quotation</h1>
-        <p className="text-sm text-gray-500 dark:text-slate-300 mt-0.5">
-          Build a quotation and download it as a Word document with your company letterhead.
-          Prices entered are <strong>with GST (18%)</strong> — the document auto-calculates the breakup.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-semibold text-gray-900 dark:text-slate-100">
+            {editingQuotation
+              ? `Edit Word Quotation ${editingQuotation.refNumber}`
+              : "Generate Word Quotation"}
+          </h1>
+          <p className="text-sm text-gray-500 dark:text-slate-300 mt-0.5">
+            Build a quotation and download it as a Word document with your company letterhead.
+            Prices entered are <strong>with GST (18%)</strong> — the document auto-calculates the breakup.
+          </p>
+        </div>
+        {editingQuotation && (
+          <Link href="/quotations" className="action-link-blue text-sm">
+            Cancel Edit
+          </Link>
+        )}
       </div>
+
+      {editingQuotation && (
+        <div className="card px-4 py-2.5 text-xs text-gray-600 dark:text-slate-300 border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30">
+          Editing <span className="font-semibold text-gray-900 dark:text-slate-100">{editingQuotation.refNumber}</span>. Saving will overwrite this quotation and update its date to today.
+        </div>
+      )}
+
+      {loadingEdit && (
+        <p className="text-sm text-gray-400 dark:text-slate-400">Loading quotation…</p>
+      )}
 
       {/* Company Name */}
       <div className="card p-4">
@@ -204,7 +467,7 @@ export default function WordQuotationPage() {
             )}
 
             {items.map((it, i) => {
-              const excl = it.priceWithGst / 1.18;
+              const excl = Number((it.priceWithGst / 1.18).toFixed(2));
               const lineTotal = excl * it.qty;
               return (
                 <tr key={i} className="border-t border-gray-50 dark:border-slate-700/40">
@@ -243,21 +506,131 @@ export default function WordQuotationPage() {
               <span className="text-gray-500 dark:text-slate-400">SGST @ 9%</span>
               <span className="text-gray-700 dark:text-slate-300">{formatINR(sgst)}</span>
             </div>
+            <div className="flex justify-between gap-8">
+              <span className="text-gray-500 dark:text-slate-400">Round Off</span>
+              <span className="text-gray-700 dark:text-slate-300">{formatRoundOffINR(roundOff)}</span>
+            </div>
             <div className="flex justify-between gap-8 pt-1 border-t border-gray-100 dark:border-slate-700">
               <span className="font-semibold text-gray-900 dark:text-slate-100">Grand Total (incl. 18% GST)</span>
               <span className="font-semibold text-base text-gray-900 dark:text-slate-100">{formatINR(grandTotal)}</span>
             </div>
           </div>
-          <button
-            onClick={generateDocx}
-            disabled={generating}
-            className="btn-primary"
-          >
-            {generating ? "Generating…" : "Download Word Quotation"}
-          </button>
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={saveToHistory}
+                disabled={savingHistory || loadingEdit || (!editingQuotation && isAlreadySaved)}
+                className="btn-secondary disabled:opacity-50"
+              >
+                {savingHistory
+                  ? editingQuotation
+                    ? "Updating…"
+                    : "Saving…"
+                  : editingQuotation
+                  ? "Update Quotation"
+                  : isAlreadySaved
+                  ? "Saved to History"
+                  : "Save to History"}
+              </button>
+              <button
+                onClick={generateDocx}
+                disabled={generating || loadingEdit}
+                className="btn-primary"
+              >
+                {generating ? "Generating…" : "Download Word Quotation"}
+              </button>
+            </div>
+            {!editingQuotation && isAlreadySaved && savedQuotation && (
+              <p className="text-xs text-gray-500 dark:text-slate-400">
+                Saved as <span className="font-medium text-gray-900 dark:text-slate-100">{savedQuotation.refNumber}</span>
+                {" — "}
+                <Link href={`/quotations/${savedQuotation.id}`} className="action-link-blue text-xs">
+                  View
+                </Link>
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate quotation confirmation modal */}
+      {duplicateModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="card w-full max-w-md p-5 space-y-4">
+            <div className="space-y-1.5">
+              <h2 className="text-base font-semibold text-gray-900 dark:text-slate-100">
+                Quotation Already Exists
+              </h2>
+              <p className="text-sm text-gray-600 dark:text-slate-300">
+                This quotation already exists in history as{" "}
+                <span className="font-semibold text-gray-900 dark:text-slate-100">
+                  {duplicateModal.quotation.refNumber}
+                </span>
+                . Do you want to replace it?
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-gray-100 dark:border-slate-700/80 bg-gray-50 dark:bg-slate-800/60 px-3.5 py-2.5 text-xs space-y-1 text-gray-600 dark:text-slate-300">
+              {duplicateModal.quotation.customerName && (
+                <div className="flex justify-between gap-4">
+                  <span>Client</span>
+                  <span className="font-medium text-gray-900 dark:text-slate-100">
+                    {duplicateModal.quotation.customerName}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-4">
+                <span>Date</span>
+                <span className="font-medium text-gray-900 dark:text-slate-100">
+                  {new Date(duplicateModal.quotation.quotationDate).toLocaleDateString("en-IN")}
+                </span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span>Grand Total</span>
+                <span className="font-semibold tabular-nums text-gray-900 dark:text-slate-100">
+                  {formatINR(duplicateModal.quotation.grandTotal)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                onClick={() => setDuplicateModal(null)}
+                className="btn-secondary"
+              >
+                Cancel
+              </button>
+              {duplicateModal.mode === "download" && (
+                <button
+                  onClick={handleModalDownloadOnly}
+                  className="btn-secondary"
+                >
+                  Download Only
+                </button>
+              )}
+              <button
+                onClick={handleModalReplace}
+                className="btn-primary"
+              >
+                {duplicateModal.mode === "download" ? "Replace & Download" : "Replace"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
+  );
+}
+
+export default function WordQuotationPage() {
+  return (
+    <Suspense fallback={<p className="text-sm text-gray-400 dark:text-slate-400">Loading…</p>}>
+      <WordQuotationContent />
+    </Suspense>
   );
 }
 

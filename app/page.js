@@ -1,13 +1,16 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { formatINR } from "@/lib/format";
 import SearchableSelect from "@/components/SearchableSelect";
 import { useInventory } from "@/context/InventoryContext";
 
-export default function BuilderPage() {
+function BuilderContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const editId = searchParams.get("edit");
   const { categories, products, loading, error: contextError } = useInventory();
   const [categoryId, setCategoryId] = useState("");
   const [productId, setProductId] = useState("");
@@ -20,9 +23,64 @@ export default function BuilderPage() {
     email: "",
     date: new Date().toISOString().slice(0, 10),
   });
+  const [editingQuotation, setEditingQuotation] = useState(null);
+  const [loadingEdit, setLoadingEdit] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    if (!editId) {
+      setEditingQuotation(null);
+      setLoadingEdit(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingEdit(true);
+    setError("");
+
+    fetch(`/api/quotations/${editId}`)
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Failed to load quotation.");
+        return data;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        if (data.refNumber && data.refNumber.startsWith("WQ-")) {
+          router.replace(`/word-quotation?edit=${data.id}`);
+          return;
+        }
+        setEditingQuotation({ id: data.id, refNumber: data.refNumber });
+        setCustomer({
+          name: data.customerName || "",
+          phone: data.customerPhone || "",
+          email: data.customerEmail || "",
+          date: new Date().toISOString().slice(0, 10),
+        });
+        setItems(
+          (data.items || []).map((it) => ({
+            productId: it.productId,
+            productName: it.productNameSnapshot,
+            brand: it.brandSnapshot || "",
+            categoryName: it.categorySnapshot || "",
+            unitPrice: Number(it.unitPrice),
+            quantity: Number(it.quantity),
+            lineTotal: Number(it.lineTotal),
+          }))
+        );
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingEdit(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [editId, router]);
 
   const categoryProducts = useMemo(
     () => products.filter((p) => String(p.categoryId) === String(categoryId)),
@@ -86,11 +144,15 @@ export default function BuilderPage() {
     if (items.length === 0) return setError("Add at least one component.");
     setSaving(true);
     try {
-      const res = await fetch("/api/quotations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ customer, items }),
-      });
+      const isEditing = Boolean(editingQuotation);
+      const res = await fetch(
+        isEditing ? `/api/quotations/${editingQuotation.id}` : "/api/quotations",
+        {
+          method: isEditing ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ customer, items }),
+        }
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save quotation.");
       router.push(`/quotations/${data.id}`);
@@ -102,8 +164,28 @@ export default function BuilderPage() {
 
   return (
     <div className="space-y-5">
-      <h1 className="text-lg font-semibold text-gray-900 dark:text-slate-100">New Quotation</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-lg font-semibold text-gray-900 dark:text-slate-100">
+          {editingQuotation
+            ? `Edit Quotation ${editingQuotation.refNumber}`
+            : "New Quotation"}
+        </h1>
+        {editingQuotation && (
+          <Link href="/quotations" className="action-link-blue text-sm">
+            Cancel Edit
+          </Link>
+        )}
+      </div>
 
+      {editingQuotation && (
+        <div className="card px-4 py-2.5 text-xs text-gray-600 dark:text-slate-300 border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30">
+          Editing <span className="font-semibold text-gray-900 dark:text-slate-100">{editingQuotation.refNumber}</span>. Saving will overwrite this quotation and update its date to today.
+        </div>
+      )}
+
+      {loadingEdit && (
+        <p className="text-sm text-gray-400 dark:text-slate-400">Loading quotation…</p>
+      )}
 
       {/* Add component row */}
       <div className="card p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -141,7 +223,7 @@ export default function BuilderPage() {
           value={qty}
           onChange={(e) => setQty(e.target.value)}
         />
-        <button onClick={addItem} disabled={loading} className="btn-primary">
+        <button onClick={addItem} disabled={loading || loadingEdit} className="btn-primary">
           Add to Build
         </button>
       </div>
@@ -200,11 +282,29 @@ export default function BuilderPage() {
             </span>
           )}
         </div>
-        <button onClick={saveQuotation} disabled={saving || items.length === 0} className="btn-primary">
-          {saving ? "Saving…" : "Save Quotation"}
+        <button
+          onClick={saveQuotation}
+          disabled={saving || loadingEdit || items.length === 0}
+          className="btn-primary"
+        >
+          {saving
+            ? editingQuotation
+              ? "Updating…"
+              : "Saving…"
+            : editingQuotation
+            ? "Update Quotation"
+            : "Save Quotation"}
         </button>
       </div>
 
     </div>
+  );
+}
+
+export default function BuilderPage() {
+  return (
+    <Suspense fallback={<p className="text-sm text-gray-400 dark:text-slate-400">Loading…</p>}>
+      <BuilderContent />
+    </Suspense>
   );
 }

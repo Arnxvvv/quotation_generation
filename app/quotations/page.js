@@ -49,24 +49,32 @@ export default function QuotationsPage() {
                   </td>
                 </tr>
               )}
-              {quotations.map((q) => (
-                <tr key={q.id} className="border-t border-gray-50 dark:border-slate-700/40">
-                  <td className="px-4 py-3 font-medium text-gray-900 dark:text-slate-100">{q.refNumber}</td>
-                  <td className="px-4 py-3 text-gray-500 dark:text-slate-400">{new Date(q.quotationDate).toLocaleDateString("en-IN")}</td>
-                  <td className="px-4 py-3 text-right tabular-nums font-medium text-gray-900 dark:text-slate-100">{formatINR(q.grandTotal)}</td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap">
-                    <Link className="action-link-blue mr-3" href={`/quotations/${q.id}`}>
-                      View
-                    </Link>
-                    <button
-                      onClick={() => remove(q.id, q.refNumber)}
-                      className="action-link-red"
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {quotations.map((q) => {
+                const editHref = q.refNumber.startsWith("WQ-")
+                  ? `/word-quotation?edit=${q.id}`
+                  : `/?edit=${q.id}`;
+                return (
+                  <tr key={q.id} className="border-t border-gray-50 dark:border-slate-700/40">
+                    <td className="px-4 py-3 font-medium text-gray-900 dark:text-slate-100">{q.refNumber}</td>
+                    <td className="px-4 py-3 text-gray-500 dark:text-slate-400">{new Date(q.quotationDate).toLocaleDateString("en-IN")}</td>
+                    <td className="px-4 py-3 text-right tabular-nums font-medium text-gray-900 dark:text-slate-100">{formatINR(q.grandTotal)}</td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <Link className="action-link-blue mr-3" href={`/quotations/${q.id}`}>
+                        View
+                      </Link>
+                      <Link className="action-link-blue mr-3" href={editHref}>
+                        Edit
+                      </Link>
+                      <button
+                        onClick={() => remove(q.id, q.refNumber)}
+                        className="action-link-red"
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

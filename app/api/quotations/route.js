@@ -1,15 +1,18 @@
 import { prisma } from "@/lib/db";
+import { nextRefNumber } from "@/lib/refNumber";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const quotations = await prisma.quotation.findMany({ orderBy: { createdAt: "desc" } });
+  const quotations = await prisma.quotation.findMany({
+    orderBy: [{ quotationDate: "desc" }, { createdAt: "desc" }],
+  });
   return NextResponse.json(quotations);
 }
 
 export async function POST(req) {
-  const { customer, items } = await req.json();
+  const { customer, items, isWordExport = false } = await req.json();
 
 
   if (!Array.isArray(items) || items.length === 0) {
@@ -19,16 +22,21 @@ export async function POST(req) {
     );
   }
 
-  const year = new Date().getFullYear();
-  const countThisYear = await prisma.quotation.count({
-    where: { refNumber: { startsWith: `Q-${year}-` } },
-  });
-  const refNumber = `Q-${year}-${String(countThisYear + 1).padStart(4, "0")}`;
+  const refNumber = await nextRefNumber(prisma, isWordExport ? "WQ" : "Q");
 
-  const grandTotal = items.reduce(
-    (sum, it) => sum + Number(it.unitPrice) * Number(it.quantity),
-    0
-  );
+  let grandTotal;
+  if (isWordExport) {
+    const subtotal = items.reduce((sum, it) => {
+      const rateExcl = Number((Number(it.unitPrice) / 1.18).toFixed(2));
+      return sum + rateExcl * Number(it.quantity);
+    }, 0);
+    grandTotal = Math.round(subtotal * 1.18);
+  } else {
+    grandTotal = items.reduce(
+      (sum, it) => sum + Number(it.unitPrice) * Number(it.quantity),
+      0
+    );
+  }
 
   const quotation = await prisma.quotation.create({
     data: {
@@ -40,9 +48,9 @@ export async function POST(req) {
       grandTotal,
       items: {
         create: items.map((it) => ({
-          productId: it.productId || null,
+          productId: it.productId ? Number(it.productId) : null,
           productNameSnapshot: it.productName,
-          categorySnapshot: it.categoryName,
+          categorySnapshot: it.categoryName || "",
           brandSnapshot: it.brand || null,
           unitPrice: Number(it.unitPrice),
           quantity: Number(it.quantity),

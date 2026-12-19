@@ -1,6 +1,8 @@
+import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { formatINR } from "@/lib/format";
 import PrintButton from "@/components/PrintButton";
+import DownloadWordButton from "@/components/DownloadWordButton";
 import { notFound } from "next/navigation";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +14,11 @@ export default async function QuotationDetailPage({ params }) {
     include: { items: true },
   });
   if (!quotation) notFound();
+
+  const isWordQuotation = quotation.refNumber.startsWith("WQ-");
+  const editHref = isWordQuotation
+    ? `/word-quotation?edit=${quotation.id}`
+    : `/?edit=${quotation.id}`;
 
   return (
     <div className="card p-6 sm:p-8 space-y-6 print:p-0 print:border-none print:shadow-none print:bg-transparent">
@@ -36,7 +43,20 @@ export default async function QuotationDetailPage({ params }) {
             </p>
           )}
         </div>
-        <PrintButton />
+        <div className="no-print flex items-center gap-2">
+          <Link href={editHref} className="btn-secondary">
+            Edit
+          </Link>
+          {isWordQuotation ? (
+            <DownloadWordButton
+              refNumber={quotation.refNumber}
+              customerName={quotation.customerName}
+              items={quotation.items}
+            />
+          ) : (
+            <PrintButton />
+          )}
+        </div>
       </div>
 
       {/* Table */}

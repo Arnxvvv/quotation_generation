@@ -85,7 +85,7 @@ def main():
         for tr in list(tbl_el.findall(qn('w:tr')))[1:]:
             tbl_el.remove(tr)
 
-        # Add product rows
+        # Add product rows using the same 2-decimal unit rate shown in Word
         subtotal = 0.0
         for idx, item in enumerate(items):
             sno = f"{idx + 1}."
@@ -93,7 +93,7 @@ def main():
             desc = item.get("description", "")
             qty = int(item["qty"])
             price_incl = float(item["priceWithGst"])
-            price_excl = price_incl / 1.18
+            price_excl = round(price_incl / 1.18, 2)
             total = qty * price_excl
             subtotal += total
             tbl_el.append(make_product_row(sno, name, desc, qty, price_excl, total))
@@ -103,7 +103,14 @@ def main():
         f_range = f"F2:F{1 + n}"
         cgst = subtotal * 0.09
         sgst = subtotal * 0.09
-        grand_total = subtotal * 1.18
+        exact_grand_total = subtotal * 1.18
+        grand_total = round(exact_grand_total)
+        raw_round_off = grand_total - exact_grand_total
+        round_off = 0.0 if abs(raw_round_off) < 0.005 else raw_round_off
+        if round_off == 0.0:
+            round_off_str = "0.00"
+        else:
+            round_off_str = f"{'+' if round_off > 0 else '-'}{abs(round_off):,.2f}"
 
         tbl_el.append(make_summary_row("Sub Total (Without GST)  \u20b9",
             f' =SUM({f_range}) \\# "#,##0.00" ', f"{subtotal:,.2f}", bold=True, top_border=True))
@@ -111,8 +118,10 @@ def main():
             f' =SUM({f_range})*0.09 \\# "#,##0.00" ', f"{cgst:,.2f}"))
         tbl_el.append(make_summary_row("SGST @ 9%  \u20b9",
             f' =SUM({f_range})*0.09 \\# "#,##0.00" ', f"{sgst:,.2f}"))
+        tbl_el.append(make_summary_row("Round Off  \u20b9",
+            f' =ROUND(SUM({f_range})*1.18,0)-SUM({f_range})*1.18 \\# "+#,##0.00;-#,##0.00;0.00" ', round_off_str))
         tbl_el.append(make_summary_row("Grand Total  (Incl. 18% GST)  \u20b9",
-            f' =SUM({f_range})*1.18 \\# "#,##0.00" ', f"{grand_total:,.2f}", bold=True))
+            f' =ROUND(SUM({f_range})*1.18,0) \\# "#,##0.00" ', f"{grand_total:,.2f}", bold=True))
 
         # Ensure updateFields setting is set so Word refreshes on open
         settings_el = doc.settings.element

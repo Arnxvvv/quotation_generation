@@ -3,6 +3,8 @@ import fs from "fs";
 import path from "path";
 import JSZip from "jszip";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
+import { prisma } from "@/lib/db";
+import { nextRefNumber } from "@/lib/refNumber";
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -105,7 +107,7 @@ function makeSummaryRowXml(label, instr, initialVal, bold = false, topBorder = f
 
 export async function POST(req) {
   try {
-    const { items, companyName } = await req.json();
+    const { items, companyName, saveToHistory = false } = await req.json();
 
     if (!items || items.length === 0) {
       return NextResponse.json(
@@ -189,18 +191,19 @@ export async function POST(req) {
       itemsTable.removeChild(existingRows[i]);
     }
 
-    // Add product rows & calculate totals
+    // Add product rows & calculate totals using the same 2-decimal unit rate shown in Word
     let subtotal = 0;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      const priceExcl = item.priceWithGst / 1.18;
-      const total = priceExcl * item.qty;
+      const qty = Number(item.qty);
+      const priceExcl = Number((Number(item.priceWithGst) / 1.18).toFixed(2));
+      const total = priceExcl * qty;
       subtotal += total;
       const rowXml = makeProductRowXml(
         `${i + 1}.`,
         item.name,
         item.description || "",
-        item.qty,
+        qty,
         priceExcl,
         total
       );
@@ -212,13 +215,21 @@ export async function POST(req) {
     const fRange = `F2:F${1 + n}`;
     const cgst = subtotal * 0.09;
     const sgst = subtotal * 0.09;
-    const grandTotal = subtotal * 1.18;
+    const exactGrandTotal = subtotal * 1.18;
+    const grandTotal = Math.round(exactGrandTotal);
+    const rawRoundOff = grandTotal - exactGrandTotal;
+    const roundOff = Math.abs(rawRoundOff) < 0.005 ? 0 : rawRoundOff;
 
     const formatNum = (num) =>
       num.toLocaleString("en-IN", {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       });
+
+    const formatRoundOff = (num) => {
+      if (Math.abs(num) < 0.005) return "0.00";
+      return `${num > 0 ? "+" : "-"}${formatNum(Math.abs(num))}`;
+    };
 
     const summarySpecs = [
       {
@@ -243,8 +254,15 @@ export async function POST(req) {
         border: false,
       },
       {
+        label: "Round Off  \u20b9",
+        instr: ` =ROUND(SUM(${fRange})*1.18,0)-SUM(${fRange})*1.18 \\# "+#,##0.00;-#,##0.00;0.00" `,
+        initialVal: formatRoundOff(roundOff),
+        bold: false,
+        border: false,
+      },
+      {
         label: "Grand Total  (Incl. 18% GST)  \u20b9",
-        instr: ` =SUM(${fRange})*1.18 \\# "#,##0.00" `,
+        instr: ` =ROUND(SUM(${fRange})*1.18,0) \\# "#,##0.00" `,
         initialVal: formatNum(grandTotal),
         bold: true,
         border: false,
@@ -287,21 +305,53 @@ export async function POST(req) {
     const outputXml = serializer.serializeToString(doc);
     zip.file("word/document.xml", outputXml);
 
-    // 5. Generate output buffer and respond
+    // 5. Generate output buffer
     const outputBuffer = await zip.generateAsync({ type: "nodebuffer" });
+
+    // 6. Optionally save the entered quotation options & prices to history (no .docx stored)
+    const headers = {
+      "Content-Type":
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    };
+
+    if (saveToHistory) {
+      const refNumber = await nextRefNumber(prisma, "WQ");
+
+      await prisma.quotation.create({
+        data: {
+          refNumber,
+          customerName: companyName?.trim() || "",
+          customerPhone: "",
+          customerEmail: null,
+          quotationDate: new Date(),
+          grandTotal,
+          items: {
+            create: items.map((it) => ({
+              productId: it.productId ? Number(it.productId) : null,
+              productNameSnapshot: it.name,
+              categorySnapshot: it.categoryName || "",
+              brandSnapshot: it.brand || null,
+              unitPrice: Number(it.priceWithGst),
+              quantity: Number(it.qty),
+              lineTotal: Number(it.priceWithGst) * Number(it.qty),
+            })),
+          },
+        },
+      });
+
+      headers["X-Quotation-Ref"] = refNumber;
+    }
 
     const today = new Date();
     const fileDateStr = `${String(today.getDate()).padStart(2, "0")}-${String(
       today.getMonth() + 1
     ).padStart(2, "0")}-${today.getFullYear()}`;
 
+    headers["Content-Disposition"] = `attachment; filename="Quotation_${fileDateStr}.docx"`;
+
     return new NextResponse(outputBuffer, {
       status: 200,
-      headers: {
-        "Content-Type":
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "Content-Disposition": `attachment; filename="Quotation_${fileDateStr}.docx"`,
-      },
+      headers,
     });
   } catch (err) {
     console.error("Quotation generation error:", err);

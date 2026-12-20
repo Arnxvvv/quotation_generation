@@ -11,7 +11,7 @@ export default async function QuotationDetailPage({ params }) {
   const { id } = await params;
   const quotation = await prisma.quotation.findUnique({
     where: { id: Number(id) },
-    include: { items: true },
+    include: { items: { orderBy: { id: "asc" } } },
   });
   if (!quotation) notFound();
 

@@ -24,13 +24,33 @@ function BuilderContent() {
     date: new Date().toISOString().slice(0, 10),
   });
   const [editingQuotation, setEditingQuotation] = useState(null);
+  const [editingItemIndex, setEditingItemIndex] = useState(null);
+  const [dragIndex, setDragIndex] = useState(null);
+  const [dragOverIndex, setDragOverIndex] = useState(null);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (editingItemIndex === null) return;
+    function onKeyDown(e) {
+      if (e.key === "Escape") {
+        setEditingItemIndex(null);
+        setCategoryId("");
+        setProductId("");
+        setPrice("");
+        setQty("");
+        setError("");
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editingItemIndex]);
+
+  useEffect(() => {
     if (!editId) {
       setEditingQuotation(null);
+      setEditingItemIndex(null);
       setLoadingEdit(false);
       return;
     }
@@ -92,6 +112,91 @@ function BuilderContent() {
     [items]
   );
 
+  function resetItemForm() {
+    setEditingItemIndex(null);
+    setProductId("");
+    setPrice("");
+    setQty("");
+  }
+
+  function startEditItem(index, e) {
+    if (!editingQuotation) return;
+    if (e?.target?.closest("button")) return;
+    if (editingItemIndex === index) {
+      setEditingItemIndex(null);
+      setCategoryId("");
+      setProductId("");
+      setPrice("");
+      setQty("");
+      setError("");
+      return;
+    }
+    const item = items[index];
+    const matchedProduct = item.productId
+      ? products.find((p) => String(p.id) === String(item.productId))
+      : null;
+    const matchedCategory = matchedProduct
+      ? categories.find((c) => c.id === matchedProduct.categoryId)
+      : categories.find((c) => c.name === item.categoryName);
+
+    setError("");
+    setEditingItemIndex(index);
+    setCategoryId(matchedCategory ? String(matchedCategory.id) : "");
+    setProductId(matchedProduct ? String(matchedProduct.id) : "");
+    setPrice(String(item.unitPrice));
+    setQty(String(item.quantity));
+  }
+
+  function handleDragStart(index, e) {
+    if (e?.target?.closest("button")) {
+      e.preventDefault();
+      return;
+    }
+    setDragIndex(index);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", String(index));
+  }
+
+  function handleDragOver(index, e) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (dragOverIndex !== index) {
+      setDragOverIndex(index);
+    }
+  }
+
+  function handleDrop(dropIndex, e) {
+    e.preventDefault();
+    if (dragIndex === null || dragIndex === dropIndex) {
+      setDragIndex(null);
+      setDragOverIndex(null);
+      return;
+    }
+
+    const updated = [...items];
+    const [moved] = updated.splice(dragIndex, 1);
+    updated.splice(dropIndex, 0, moved);
+    setItems(updated);
+
+    if (editingItemIndex !== null) {
+      if (editingItemIndex === dragIndex) {
+        setEditingItemIndex(dropIndex);
+      } else if (dragIndex < editingItemIndex && dropIndex >= editingItemIndex) {
+        setEditingItemIndex(editingItemIndex - 1);
+      } else if (dragIndex > editingItemIndex && dropIndex <= editingItemIndex) {
+        setEditingItemIndex(editingItemIndex + 1);
+      }
+    }
+
+    setDragIndex(null);
+    setDragOverIndex(null);
+  }
+
+  function handleDragEnd() {
+    setDragIndex(null);
+    setDragOverIndex(null);
+  }
+
   function addItem() {
     setError("");
     const product = products.find((p) => String(p.id) === String(productId));
@@ -100,6 +205,25 @@ function BuilderContent() {
     if (!product) return setError("Select a category and product.");
     if (!unitPrice || unitPrice <= 0) return setError("Enter a valid selling price.");
     if (isNaN(quantity) || quantity <= 0) return setError("Enter a valid quantity.");
+
+    const category = categories.find((c) => c.id === product.categoryId);
+
+    if (editingQuotation && editingItemIndex !== null) {
+      const updated = [...items];
+      updated[editingItemIndex] = {
+        productId: product.id,
+        productName: product.name,
+        brand: product.brand || "",
+        categoryName: category ? category.name : "",
+        unitPrice,
+        quantity,
+        lineTotal: unitPrice * quantity,
+      };
+      setItems(updated);
+      setCategoryId("");
+      resetItemForm();
+      return;
+    }
 
     // Check for duplicate — same product and same price → bump quantity
     const existingIndex = items.findIndex(
@@ -115,7 +239,6 @@ function BuilderContent() {
       };
       setItems(updated);
     } else {
-      const category = categories.find((c) => c.id === product.categoryId);
       setItems([
         ...items,
         {
@@ -130,13 +253,19 @@ function BuilderContent() {
       ]);
     }
 
-    setProductId("");
-    setPrice("");
-    setQty("");
+    resetItemForm();
   }
 
   function removeItem(index) {
     setItems(items.filter((_, i) => i !== index));
+    if (editingItemIndex !== null) {
+      if (index === editingItemIndex) {
+        setCategoryId("");
+        resetItemForm();
+      } else if (index < editingItemIndex) {
+        setEditingItemIndex(editingItemIndex - 1);
+      }
+    }
   }
 
   async function saveQuotation() {
@@ -179,7 +308,7 @@ function BuilderContent() {
 
       {editingQuotation && (
         <div className="card px-4 py-2.5 text-xs text-gray-600 dark:text-slate-300 border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30">
-          Editing <span className="font-semibold text-gray-900 dark:text-slate-100">{editingQuotation.refNumber}</span>. Saving will overwrite this quotation and update its date to today.
+          Editing <span className="font-semibold text-gray-900 dark:text-slate-100">{editingQuotation.refNumber}</span>. Double-click any item to edit it, or drag rows to reorder. Saving overwrites this quotation and updates its date to today.
         </div>
       )}
 
@@ -224,7 +353,7 @@ function BuilderContent() {
           onChange={(e) => setQty(e.target.value)}
         />
         <button onClick={addItem} disabled={loading || loadingEdit} className="btn-primary">
-          Add to Build
+          {editingQuotation && editingItemIndex !== null ? "Update Item" : "Add to Build"}
         </button>
       </div>
 
@@ -252,23 +381,53 @@ function BuilderContent() {
               </tr>
             )}
 
-            {items.map((it, i) => (
-              <tr key={i} className="border-t border-gray-50 dark:border-slate-700/40">
-                <td className="px-4 py-3 text-gray-500 dark:text-slate-400">{it.categoryName}</td>
-                <td className="px-4 py-3 font-medium text-gray-900 dark:text-slate-100">
-                  {it.brand ? it.brand + " " : ""}
-                  {it.productName}
-                </td>
-                <td className="px-4 py-3 text-right tabular-nums text-gray-700 dark:text-slate-300">{formatINR(it.unitPrice)}</td>
-                <td className="px-4 py-3 text-center tabular-nums text-gray-700 dark:text-slate-300">{it.quantity}</td>
-                <td className="px-4 py-3 text-right tabular-nums font-medium text-gray-900 dark:text-slate-100">{formatINR(it.lineTotal)}</td>
-                <td className="px-4 py-3 text-center">
-                  <button onClick={() => removeItem(i)} className="action-link-red">
-                    Remove
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {items.map((it, i) => {
+              const isEditingRow = Boolean(editingQuotation) && editingItemIndex === i;
+              const isDragging = dragIndex === i;
+              const isDragOver = dragOverIndex === i && dragIndex !== null && dragIndex !== i;
+              const dropBorderClass = isDragOver
+                ? dragIndex < i
+                  ? "border-b-2 border-b-indigo-500"
+                  : "border-t-2 border-t-indigo-500"
+                : "border-t border-gray-50 dark:border-slate-700/40";
+              return (
+                <tr
+                  key={i}
+                  draggable
+                  onDragStart={(e) => handleDragStart(i, e)}
+                  onDragOver={(e) => handleDragOver(i, e)}
+                  onDrop={(e) => handleDrop(i, e)}
+                  onDragEnd={handleDragEnd}
+                  onDoubleClick={(e) => startEditItem(i, e)}
+                  title={
+                    editingQuotation
+                      ? "Double-click to edit, drag to reorder"
+                      : "Drag to reorder"
+                  }
+                  className={`${dropBorderClass} cursor-grab active:cursor-grabbing select-none transition-opacity ${
+                    isDragging ? "opacity-40" : ""
+                  } ${
+                    isEditingRow
+                      ? "bg-indigo-50/70 dark:bg-indigo-950/40"
+                      : ""
+                  }`}
+                >
+                  <td className="px-4 py-3 text-gray-500 dark:text-slate-400">{it.categoryName}</td>
+                  <td className="px-4 py-3 font-medium text-gray-900 dark:text-slate-100">
+                    {it.brand ? it.brand + " " : ""}
+                    {it.productName}
+                  </td>
+                  <td className="px-4 py-3 text-right tabular-nums text-gray-700 dark:text-slate-300">{formatINR(it.unitPrice)}</td>
+                  <td className="px-4 py-3 text-center tabular-nums text-gray-700 dark:text-slate-300">{it.quantity}</td>
+                  <td className="px-4 py-3 text-right tabular-nums font-medium text-gray-900 dark:text-slate-100">{formatINR(it.lineTotal)}</td>
+                  <td className="px-4 py-3 text-center">
+                    <button onClick={() => removeItem(i)} className="action-link-red">
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

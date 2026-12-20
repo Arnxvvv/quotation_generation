@@ -13,7 +13,7 @@ export async function GET(req, { params }) {
 
     const quotation = await prisma.quotation.findUnique({
       where: { id: quotationId },
-      include: { items: true },
+      include: { items: { orderBy: { id: "asc" } } },
     });
 
     if (!quotation) {
